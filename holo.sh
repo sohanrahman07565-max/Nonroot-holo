@@ -1,8 +1,8 @@
 #!/system/bin/sh
 # MT Manager terminal: sh swap.sh   (root grant দরকার)
 
-DIR="/data/app/~~DAR3ee0RiJkS6HgZKCLi3g==/com.dts.freefiremax-IE4h6yDSLoV8JMxkCBVT1A=="
-APK="split_asset_pack_install_time.apk"
+PKG="com.dts.freefiremax"
+APK_NAME="split_asset_pack_install_time.apk"
 W="/sdcard/apkwork"
 A="216a7113b7f1bc74eb2289d47f2a406d"
 B="b1fe63da2accef64a82dde86162deb99"
@@ -20,8 +20,17 @@ FB="$W/bname"
 
 fail() { echo "!! $1"; cp -f "$BAK" "$WORK" 2>/dev/null; exit 1; }
 
+echo "[0/6] locate apk"
+SRC=$(pm path "$PKG" 2>/dev/null \
+      | sed -n "s|^package:\(.*/$APK_NAME\)\$|\1|p" | head -n1)
+[ -n "$SRC" ] || SRC=$(ls -t /data/app/*/"$PKG"-*/"$APK_NAME" 2>/dev/null | head -n1)
+[ -n "$SRC" ] || { echo "!! split apk not found"; exit 1; }
+[ -f "$SRC" ] || { echo "!! not a file: $SRC"; exit 1; }
+[ "$(dd if="$SRC" bs=1 count=2 2>/dev/null)" = "PK" ] || { echo "!! not a zip: $SRC"; exit 1; }
+echo "     $SRC"
+
 echo "[1/6] copy"
-su -c "cp -f '$DIR/$APK' '$BAK'" || exit 1
+su -c "cp -f '$SRC' '$BAK'" || exit 1
 cp -f "$BAK" "$WORK"             || exit 1
 S1=$(stat -c %s "$WORK")
 
@@ -61,9 +70,9 @@ unzip -l "$WORK" 2>/dev/null | grep -i "$PREF" || fail "names not listed"
 unzip -l "$WORK" 2>/dev/null | grep -c "$A" >/dev/null || fail "A gone"
 
 echo "[5/6] stop app"
-su -c "am force-stop com.dts.freefiremax"
+su -c "am force-stop $PKG"
 
 echo "[6/6] write back"
-su -c "cat '$WORK' > '$DIR/$APK'" || fail "write back"
-su -c "stat -c '%s %U %a' '$DIR/$APK'"
+su -c "cat '$WORK' > '$SRC'" || fail "write back"
+su -c "stat -c '%s %U %a' '$SRC'"
 echo "DONE. size $S2 (unchanged)"
