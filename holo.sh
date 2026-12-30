@@ -1,7 +1,6 @@
 #!/system/bin/sh
 # MT Manager terminal: sh swap.sh   (root grant dorkar)
-# 1st run: original + edited save kore edited install | erpor pala kore shudhu replace
-# parent hashed dir change hole backup wipe + notun backup
+# parallel engine: hash / grep / patch / verify / save+install sob ekshathe
 
 PKG="com.dts.freefiremax"
 APK_NAME="split_asset_pack_install_time.apk"
@@ -10,6 +9,7 @@ B="b1fe63da2accef64a82dde86162deb99"
 PREF="assets/bin/Data/"
 OFF=16
 LEN=32
+JOBS=12
 
 echo "[0/7] hidden dir"
 W=""
@@ -27,6 +27,7 @@ LA="$W/a.list"
 LB="$W/b.list"
 FA="$W/aname"
 FB="$W/bname"
+MSF="$W/h.ms"; MOF="$W/h.mo"; MEF="$W/h.me"
 
 if command -v md5sum >/dev/null 2>&1; then
   h() { md5sum "$1" 2>/dev/null | cut -d' ' -f1; }
@@ -38,6 +39,14 @@ fail() {
   echo "!! $1"
   [ -f "$ORIG" ] && su -c "cat '$ORIG' > '$SRC'" 2>/dev/null
   exit 1
+}
+
+# parallel dd: $1=src $2=seek
+P=0
+put() {
+  dd if="$1" of="$WORK" bs=1 seek="$2" count=$LEN conv=notrunc 2>/dev/null &
+  P=$((P+1))
+  if [ "$P" -ge "$JOBS" ]; then wait; P=0; fi
 }
 
 echo "[1/7] locate apk"
@@ -64,9 +73,13 @@ else
 fi
 
 echo "[3/7] which one is installed?"
-MS=$(h "$SRC")
-MO=$([ -f "$ORIG" ] && h "$ORIG")
-ME=$([ -f "$EDIT" ] && h "$EDIT")
+h "$SRC" > "$MSF" &
+[ -f "$ORIG" ] && h "$ORIG" > "$MOF" &
+[ -f "$EDIT" ] && h "$EDIT" > "$MEF" &
+wait
+MS=$(cat "$MSF" 2>/dev/null)
+MO=$(cat "$MOF" 2>/dev/null)
+ME=$(cat "$MEF" 2>/dev/null)
 
 if [ -n "$MO" ] && [ "$MS" = "$MO" ]; then
   echo "     main -> putting edited"
@@ -102,46 +115,56 @@ su -c "cp -f '$SRC' '$ORIG' && chmod 0644 '$ORIG'" || exit 1
 cp -f "$ORIG" "$WORK" || fail "copy"
 S1=$(stat -c %s "$WORK")
 
-grep -abo "$PREF$A" "$WORK" | cut -d: -f1 > "$LA"
-grep -abo "$PREF$B" "$WORK" | cut -d: -f1 > "$LB"
+grep -abo "$PREF$A" "$WORK" | cut -d: -f1 > "$LA" &
+grep -abo "$PREF$B" "$WORK" | cut -d: -f1 > "$LB" &
+printf '%s' "$A" > "$FA" &
+printf '%s' "$B" > "$FB" &
+wait
+
 CA=$(wc -l < "$LA"); CB=$(wc -l < "$LB")
 echo "     hits A=$CA B=$CB"
 [ "$CA" -gt 0 ] && [ "$CA" = "$CB" ] || fail "hit mismatch"
-
-printf '%s' "$A" > "$FA" || fail "temp a"
-printf '%s' "$B" > "$FB" || fail "temp b"
 [ "$(stat -c %s "$FA")" = "$LEN" ] || fail "temp a size"
 [ "$(stat -c %s "$FB")" = "$LEN" ] || fail "temp b size"
 
-N=0
+echo "[5/7] patch (parallel x$JOBS)"
 while read -r o; do
   [ -n "$o" ] || continue
-  dd if="$FB" of="$WORK" bs=1 seek=$((o+OFF)) count=$LEN conv=notrunc 2>/dev/null || fail "dd a@$o"
-  N=$((N+1))
+  put "$FB" $((o+OFF))
 done < "$LA"
 while read -r o; do
   [ -n "$o" ] || continue
-  dd if="$FA" of="$WORK" bs=1 seek=$((o+OFF)) count=$LEN conv=notrunc 2>/dev/null || fail "dd b@$o"
-  N=$((N+1))
+  put "$FA" $((o+OFF))
 done < "$LB"
-echo "     patched $N"
+wait
+echo "     patched $((CA+CB))"
 
-echo "[5/7] verify"
+echo "[6/7] verify (parallel)"
 S2=$(stat -c %s "$WORK")
 [ "$S1" = "$S2" ] || fail "size $S1 -> $S2"
 if command -v unzip >/dev/null 2>&1; then
-  unzip -t "$WORK" >/dev/null 2>&1 || fail "zip corrupt"
+  unzip -t "$WORK" >/dev/null 2>&1 & T=$!
 fi
-unzip -l "$WORK" 2>/dev/null | grep -i "$PREF" || fail "names not listed"
-unzip -l "$WORK" 2>/dev/null | grep -c "$A" >/dev/null || fail "A gone"
+unzip -l "$WORK" 2>/dev/null | grep -i "$PREF" >/dev/null & G1=$!
+unzip -l "$WORK" 2>/dev/null | grep -c "$A" >/dev/null & G2=$!
+[ -n "$T" ] && { wait $T; RT=$?; [ "$RT" = 0 ] || fail "zip corrupt"; }
+wait $G1 || fail "names not listed"
+wait $G2 || fail "A gone"
 
-echo "[6/7] save edited"
-cp -f "$WORK" "$EDIT" || fail "save"
-[ "$(h "$EDIT")" = "$(h "$WORK")" ] || fail "edit verify"
-
-echo "[7/7] install edited"
+echo "[7/7] save + install (parallel)"
+cp -f "$WORK" "$EDIT" & C=$!
 su -c "am force-stop $PKG"
-su -c "cat '$WORK' > '$SRC'" || fail "write back"
+su -c "cat '$WORK' > '$SRC'" & I=$!
+wait $C; RC=$?
+wait $I; RI=$?
+[ "$RC" = 0 ] || fail "save"
+[ "$RI" = 0 ] || fail "write back"
+
+h "$EDIT" > "$W/v1" & h "$WORK" > "$W/v2" & h "$SRC" > "$W/v3" &
+wait
+[ "$(cat "$W/v1")" = "$(cat "$W/v2")" ] || fail "edit verify"
+[ "$(cat "$W/v3")" = "$(cat "$W/v1")" ] || fail "install verify"
+
 su -c "stat -c '%s %U %a' '$SRC'"
-rm -f "$WORK" "$LA" "$LB" "$FA" "$FB"
+rm -f "$WORK" "$LA" "$LB" "$FA" "$FB" "$MSF" "$MOF" "$MEF" "$W/v1" "$W/v2" "$W/v3"
 echo "DONE. pair saved, edited installed"
