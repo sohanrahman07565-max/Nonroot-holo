@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # MT Manager terminal: sh swap.sh   (root grant দরকার)
-# TOGGLE: 1st run = original + patch | 2nd run = original ফেরত | 3rd run = আবার patch ...
+# 1st run: original + edited সেভ করে edited ইনস্টল | এরপর পালা করে শুধু রিপ্লেস
 
 PKG="com.dts.freefiremax"
 APK_NAME="split_asset_pack_install_time.apk"
@@ -10,14 +10,13 @@ PREF="assets/bin/Data/"
 OFF=16
 LEN=32
 
-echo "[0/7] hidden dir"
+echo "[0/6] hidden dir"
 W=""
 for d in /data/misc/.apkstage /data/system/.apkstage /data/vendor/.apkstage; do
   su -c "mkdir -p '$d' && chmod 0777 '$d'" 2>/dev/null
   if [ -d "$d" ] && [ -w "$d" ]; then W="$d"; break; fi
 done
 [ -n "$W" ] || { echo "!! no writable hidden dir"; exit 1; }
-echo "     $W"
 
 WORK="$W/work"
 ORIG="$W/original"
@@ -39,7 +38,7 @@ fail() {
   exit 1
 }
 
-echo "[1/7] locate apk"
+echo "[1/6] locate apk"
 SRC=$(pm path "$PKG" 2>/dev/null \
       | sed -n "s|^package:\(.*/$APK_NAME\)\$|\1|p" | head -n1)
 [ -n "$SRC" ] || SRC=$(ls -t /data/app/*/"$PKG"-*/"$APK_NAME" 2>/dev/null | head -n1)
@@ -48,54 +47,51 @@ SRC=$(pm path "$PKG" 2>/dev/null \
 [ "$(dd if="$SRC" bs=1 count=2 2>/dev/null)" = "PK" ] || { echo "!! not a zip: $SRC"; exit 1; }
 echo "     $SRC"
 
-echo "[2/7] detect state"
+echo "[2/6] which one is installed?"
 MS=$(h "$SRC")
 MO=$([ -f "$ORIG" ] && h "$ORIG")
 ME=$([ -f "$EDIT" ] && h "$EDIT")
 
-if [ -n "$MO" ] && [ -n "$MS" ] && [ "$MS" = "$MO" ]; then
-  STATE=orig
-elif [ -n "$ME" ] && [ -n "$MS" ] && [ "$MS" = "$ME" ]; then
-  STATE=edit
-else
-  STATE=new
-fi
-echo "     state=$STATE"
-
-# ---------- restore ----------
-if [ "$STATE" = "edit" ]; then
-  echo "[3/7] restore original"
+if [ -n "$MO" ] && [ "$MS" = "$MO" ]; then
+  echo "     main -> putting edited"
   su -c "am force-stop $PKG"
-  su -c "cat '$ORIG' > '$SRC'" || fail "restore failed"
-  [ "$(h "$SRC")" = "$MO" ] || fail "restore verify"
-  echo "DONE. original restored (edited kept)"
+  su -c "cat '$EDIT' > '$SRC'" || fail "install edited"
+  [ "$(h "$SRC")" = "$ME" ] || fail "verify"
+  echo "DONE. edited installed"
   exit 0
 fi
 
-# ---------- patch ----------
-echo "[3/7] prepare source"
-if [ "$STATE" = "new" ]; then
-  if [ ! -f "$ORIG" ]; then
-    su -c "cp -f '$SRC' '$ORIG' && chmod 0644 '$ORIG'" || exit 1
-    [ "$(h "$ORIG")" = "$MS" ] || fail "backup verify"
-    echo "     original created"
-  else
-    echo "     original already present, keeping it"
-  fi
-  cp -f "$SRC" "$WORK" || fail "copy work"
-else
-  cp -f "$ORIG" "$WORK" || fail "copy work"
+if [ -n "$ME" ] && [ "$MS" = "$ME" ]; then
+  echo "     edited -> putting main"
+  su -c "am force-stop $PKG"
+  su -c "cat '$ORIG' > '$SRC'" || fail "install main"
+  [ "$(h "$SRC")" = "$MO" ] || fail "verify"
+  echo "DONE. main installed"
+  exit 0
 fi
+
+# ---------- first run only ----------
+echo "[3/6] no pair yet, saving both"
+if [ -f "$EDIT" ]; then
+  echo "     unknown file, refreshing main then installing edited"
+  su -c "cp -f '$SRC' '$ORIG' && chmod 0644 '$ORIG'" || exit 1
+  su -c "am force-stop $PKG"
+  su -c "cat '$EDIT' > '$SRC'" || fail "install edited"
+  echo "DONE. edited installed"
+  exit 0
+fi
+
+su -c "cp -f '$SRC' '$ORIG' && chmod 0644 '$ORIG'" || exit 1
+[ "$(h "$ORIG")" = "$MS" ] || fail "main verify"
+cp -f "$ORIG" "$WORK" || fail "copy"
 S1=$(stat -c %s "$WORK")
 
-echo "[4/7] find offsets"
 grep -abo "$PREF$A" "$WORK" | cut -d: -f1 > "$LA"
 grep -abo "$PREF$B" "$WORK" | cut -d: -f1 > "$LB"
 CA=$(wc -l < "$LA"); CB=$(wc -l < "$LB")
-echo "     A=$CA  B=$CB"
+echo "     hits A=$CA B=$CB"
 [ "$CA" -gt 0 ] && [ "$CA" = "$CB" ] || fail "hit mismatch"
 
-echo "[5/7] swap bytes"
 printf '%s' "$A" > "$FA" || fail "temp a"
 printf '%s' "$B" > "$FB" || fail "temp b"
 [ "$(stat -c %s "$FA")" = "$LEN" ] || fail "temp a size"
@@ -112,9 +108,9 @@ while read -r o; do
   dd if="$FA" of="$WORK" bs=1 seek=$((o+OFF)) count=$LEN conv=notrunc 2>/dev/null || fail "dd b@$o"
   N=$((N+1))
 done < "$LB"
-echo "     wrote $N patches"
+echo "     patched $N"
 
-echo "[6/7] verify + save edited"
+echo "[4/6] verify"
 S2=$(stat -c %s "$WORK")
 [ "$S1" = "$S2" ] || fail "size $S1 -> $S2"
 if command -v unzip >/dev/null 2>&1; then
@@ -122,11 +118,14 @@ if command -v unzip >/dev/null 2>&1; then
 fi
 unzip -l "$WORK" 2>/dev/null | grep -i "$PREF" || fail "names not listed"
 unzip -l "$WORK" 2>/dev/null | grep -c "$A" >/dev/null || fail "A gone"
-cp -f "$WORK" "$EDIT" || fail "save edit"
+
+echo "[5/6] save edited"
+cp -f "$WORK" "$EDIT" || fail "save"
 [ "$(h "$EDIT")" = "$(h "$WORK")" ] || fail "edit verify"
 
-echo "[7/7] stop app + write back"
+echo "[6/6] install edited"
 su -c "am force-stop $PKG"
 su -c "cat '$WORK' > '$SRC'" || fail "write back"
 su -c "stat -c '%s %U %a' '$SRC'"
-echo "DONE. patched (original kept)"
+rm -f "$WORK" "$LA" "$LB" "$FA" "$FB"
+echo "DONE. pair saved, edited installed"
