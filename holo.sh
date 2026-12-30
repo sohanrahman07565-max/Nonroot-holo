@@ -1,6 +1,7 @@
 #!/system/bin/sh
-# MT Manager terminal: sh swap.sh   (root grant দরকার)
-# 1st run: original + edited সেভ করে edited ইনস্টল | এরপর পালা করে শুধু রিপ্লেস
+# MT Manager terminal: sh swap.sh   (root grant dorkar)
+# 1st run: original + edited save kore edited install | erpor pala kore shudhu replace
+# parent hashed dir change hole backup wipe + notun backup
 
 PKG="com.dts.freefiremax"
 APK_NAME="split_asset_pack_install_time.apk"
@@ -10,7 +11,7 @@ PREF="assets/bin/Data/"
 OFF=16
 LEN=32
 
-echo "[0/6] hidden dir"
+echo "[0/7] hidden dir"
 W=""
 for d in /data/misc/.apkstage /data/system/.apkstage /data/vendor/.apkstage; do
   su -c "mkdir -p '$d' && chmod 0777 '$d'" 2>/dev/null
@@ -21,6 +22,7 @@ done
 WORK="$W/work"
 ORIG="$W/original"
 EDIT="$W/edited"
+GUARD="$W/guard"
 LA="$W/a.list"
 LB="$W/b.list"
 FA="$W/aname"
@@ -38,7 +40,7 @@ fail() {
   exit 1
 }
 
-echo "[1/6] locate apk"
+echo "[1/7] locate apk"
 SRC=$(pm path "$PKG" 2>/dev/null \
       | sed -n "s|^package:\(.*/$APK_NAME\)\$|\1|p" | head -n1)
 [ -n "$SRC" ] || SRC=$(ls -t /data/app/*/"$PKG"-*/"$APK_NAME" 2>/dev/null | head -n1)
@@ -47,7 +49,21 @@ SRC=$(pm path "$PKG" 2>/dev/null \
 [ "$(dd if="$SRC" bs=1 count=2 2>/dev/null)" = "PK" ] || { echo "!! not a zip: $SRC"; exit 1; }
 echo "     $SRC"
 
-echo "[2/6] which one is installed?"
+echo "[2/7] check parent dir"
+DIRP=$(dirname "$SRC")
+GD=$(cat "$GUARD" 2>/dev/null)
+if [ -z "$GD" ]; then
+  echo "$DIRP" > "$GUARD"
+  echo "     remembered"
+elif [ "$GD" != "$DIRP" ]; then
+  echo "     path changed, wiping old backup"
+  rm -f "$ORIG" "$EDIT" "$LA" "$LB" "$FA" "$FB" "$WORK"
+  echo "$DIRP" > "$GUARD"
+else
+  echo "     unchanged"
+fi
+
+echo "[3/7] which one is installed?"
 MS=$(h "$SRC")
 MO=$([ -f "$ORIG" ] && h "$ORIG")
 ME=$([ -f "$EDIT" ] && h "$EDIT")
@@ -71,7 +87,7 @@ if [ -n "$ME" ] && [ "$MS" = "$ME" ]; then
 fi
 
 # ---------- first run only ----------
-echo "[3/6] no pair yet, saving both"
+echo "[4/7] no pair yet, saving both"
 if [ -f "$EDIT" ]; then
   echo "     unknown file, refreshing main then installing edited"
   su -c "cp -f '$SRC' '$ORIG' && chmod 0644 '$ORIG'" || exit 1
@@ -110,7 +126,7 @@ while read -r o; do
 done < "$LB"
 echo "     patched $N"
 
-echo "[4/6] verify"
+echo "[5/7] verify"
 S2=$(stat -c %s "$WORK")
 [ "$S1" = "$S2" ] || fail "size $S1 -> $S2"
 if command -v unzip >/dev/null 2>&1; then
@@ -119,11 +135,11 @@ fi
 unzip -l "$WORK" 2>/dev/null | grep -i "$PREF" || fail "names not listed"
 unzip -l "$WORK" 2>/dev/null | grep -c "$A" >/dev/null || fail "A gone"
 
-echo "[5/6] save edited"
+echo "[6/7] save edited"
 cp -f "$WORK" "$EDIT" || fail "save"
 [ "$(h "$EDIT")" = "$(h "$WORK")" ] || fail "edit verify"
 
-echo "[6/6] install edited"
+echo "[7/7] install edited"
 su -c "am force-stop $PKG"
 su -c "cat '$WORK' > '$SRC'" || fail "write back"
 su -c "stat -c '%s %U %a' '$SRC'"
